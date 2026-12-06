@@ -1,8 +1,12 @@
 """Offline solver regression tests; Google Maps calls are mocked."""
 
 import copy
+import io
+import json
 import pathlib
 import unittest
+import urllib.error
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -118,14 +122,23 @@ class InputValidationTests(unittest.TestCase):
 
 
 class FakeMaps:
+    """Answers like the Routes API: zero indices omitted, elements in no fixed order."""
+
     def __init__(
-        self, locations, matrix, top_status="OK", element_status="OK", missing_duration=False
+        self,
+        locations,
+        matrix,
+        condition="ROUTE_EXISTS",
+        element_error=None,
+        missing_duration=False,
+        drop_last=False,
     ):
         self.locations = locations
         self.matrix = matrix
-        self.top_status = top_status
-        self.element_status = element_status
+        self.condition = condition
+        self.element_error = element_error
         self.missing_duration = missing_duration
+        self.drop_last = drop_last
         self.requests = []
 
     def index(self, location):
@@ -133,42 +146,121 @@ class FakeMaps:
             location = tuple(float(value) for value in location.split(","))
         return self.locations.index(tuple(location))
 
-    def distance_matrix(self, origins, destinations, mode=None, **kwargs):
+    def compute_route_matrix(self, origins, destinations):
         self.requests.append((list(origins), list(destinations)))
-        rows = []
-        for origin in origins:
-            values = []
-            for destination in destinations:
-                element = {"status": self.element_status}
+        elements = []
+        for i, origin in enumerate(origins):
+            for j, destination in enumerate(destinations):
+                element = {"condition": self.condition, "status": self.element_error or {}}
+                if i:
+                    element["originIndex"] = i
+                if j:
+                    element["destinationIndex"] = j
                 if not self.missing_duration:
-                    element["duration"] = {
-                        "value": self.matrix[self.index(origin)][self.index(destination)]
-                    }
-                values.append(element)
-            rows.append({"elements": values})
-        return {"status": self.top_status, "rows": rows}
+                    seconds = self.matrix[self.index(origin)][self.index(destination)]
+                    element["duration"] = f"{seconds}s"
+                elements.append(element)
+        elements.reverse()
+        if self.drop_last:
+            elements.pop()
+        return elements
 
 
 class MatrixTests(unittest.TestCase):
     def test_seconds_preserved_and_batching_complete(self):
-        locations = [(46 + i / 10, 7 + i / 10) for i in range(4)]
-        expected = [[0 if i == j else 3629 + i + j for j in range(4)] for i in range(4)]
+        locations = [(46 + i / 10, 7 + i / 10) for i in range(5)]
+        expected = [[0 if i == j else 3629 + 7 * i + j for j in range(5)] for i in range(5)]
         fake = FakeMaps(locations, expected)
         actual = maps.fetch_time_matrix(locations, fake, max_batch_size=2)
         self.assertEqual(actual, expected)
-        self.assertTrue(all(len(destinations) <= 2 for _, destinations in fake.requests))
-        self.assertTrue(all(isinstance(v, int) for row in actual for v in row))
+        self.assertTrue(all(len(o) <= 2 and len(d) <= 2 for o, d in fake.requests))
+        self.assertEqual(sum(len(o) * len(d) for o, d in fake.requests), 25)
+        self.assertTrue(all(type(v) is int for row in actual for v in row))
 
-    def test_unroutable_and_missing_duration_have_clear_errors(self):
+    def test_unroutable_missing_and_incomplete_elements_have_clear_errors(self):
         points = [(46, 7), (46.1, 7.1)]
         variants = [
-            dict(element_status="ZERO_RESULTS", missing_duration=True),
+            dict(condition="ROUTE_NOT_FOUND", missing_duration=True),
             dict(missing_duration=True),
-            dict(top_status="REQUEST_DENIED"),
+            dict(element_error={"code": 5, "message": "Location not routable"}),
+            dict(drop_last=True),
         ]
         for variant in variants:
             with self.subTest(variant=variant), self.assertRaises(ValueError):
                 maps.fetch_time_matrix(points, FakeMaps(points, [[0, 600], [600, 0]], **variant))
+
+    def test_batch_size_is_limited_to_routes_api_maximum(self):
+        points = [(46, 7), (46.1, 7.1)]
+        with self.assertRaises(ValueError):
+            maps.fetch_time_matrix(points, FakeMaps(points, [[0, 1], [1, 0]]), max_batch_size=26)
+
+    def test_duration_strings_are_whole_seconds_rounded_up(self):
+        self.assertEqual(maps._duration_seconds("754s"), 754)
+        self.assertEqual(maps._duration_seconds("0s"), 0)
+        self.assertEqual(maps._duration_seconds("12.2s"), 13)
+        for bad in (None, "", "12", "-3s", "abc", 12):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                maps._duration_seconds(bad)
+
+
+class RoutesClientTests(unittest.TestCase):
+    # Artificial key-like string used only offline, never a real credential.
+    KEY = "AIzaOFFLINE_TEST_ONLY"
+
+    def test_request_sends_coordinates_key_header_and_field_mask(self):
+        calls = []
+
+        def fake_urlopen(request, timeout):
+            calls.append(request)
+            return io.BytesIO(b'[{"condition": "ROUTE_EXISTS", "status": {}, "duration": "9s"}]')
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            elements = maps.MapsClient(self.KEY).compute_route_matrix(
+                ["47.37,8.54"], [(47.38, 8.55)]
+            )
+        self.assertEqual(elements[0]["duration"], "9s")
+        request = calls[0]
+        self.assertEqual(request.full_url, maps.ROUTE_MATRIX_URL)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("X-goog-api-key"), self.KEY)
+        self.assertEqual(request.get_header("X-goog-fieldmask"), maps.ROUTE_MATRIX_FIELDS)
+        self.assertNotIn(self.KEY, request.full_url)
+        body = json.loads(request.data)
+        self.assertEqual(body["travelMode"], "DRIVE")
+        self.assertEqual(
+            body["origins"][0]["waypoint"]["location"]["latLng"],
+            {"latitude": 47.37, "longitude": 8.54},
+        )
+        self.assertEqual(
+            body["destinations"][0]["waypoint"]["location"]["latLng"],
+            {"latitude": 47.38, "longitude": 8.55},
+        )
+
+    def test_http_errors_name_the_reason(self):
+        payload = json.dumps(
+            [
+                {
+                    "error": {
+                        "code": 403,
+                        "message": "Routes API has not been used in project 1 before.",
+                        "status": "PERMISSION_DENIED",
+                        "details": [{"reason": "SERVICE_DISABLED"}],
+                    }
+                }
+            ]
+        ).encode()
+        for body, expected in ((payload, "SERVICE_DISABLED"), (b"not json", "HTTP 403")):
+            error = urllib.error.HTTPError(
+                maps.ROUTE_MATRIX_URL, 403, "Forbidden", {}, io.BytesIO(body)
+            )
+            with (
+                self.subTest(expected=expected),
+                patch("urllib.request.urlopen", side_effect=error),
+                self.assertRaises(ValueError) as caught,
+            ):
+                maps.MapsClient(self.KEY).compute_route_matrix(["47,8"], ["47.1,8.1"])
+            self.assertIn(expected, str(caught.exception))
+            self.assertIn("Routes API is enabled", str(caught.exception))
 
 
 class SolverTests(unittest.TestCase):
