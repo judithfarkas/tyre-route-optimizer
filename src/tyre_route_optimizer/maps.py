@@ -1,4 +1,4 @@
-"""Google Maps adapter: Geocoding API for addresses, Routes API for driving times.
+"""Google Maps adapter: Geocoding API for addresses, Routes API for driving times and shapes.
 
 Network clients are constructed only on request.
 """
@@ -18,6 +18,10 @@ ROUTE_MATRIX_URL = "https://routes.googleapis.com/distanceMatrix/v2:computeRoute
 ROUTE_MATRIX_FIELDS = "originIndex,destinationIndex,status,condition,duration"
 # A traffic-unaware Routes API matrix allows at most 625 elements per request (25 x 25).
 MAX_MATRIX_SIDE = 25
+ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
+ROUTE_FIELDS = "routes.distanceMeters,routes.polyline.encodedPolyline"
+# A single Routes API route may pass through at most 25 intermediate stops.
+MAX_INTERMEDIATES = 25
 
 
 def get_location(address, gmaps):
@@ -111,6 +115,33 @@ def _waypoint(location):
     return {"location": {"latLng": {"latitude": lat, "longitude": lng}}}
 
 
+def decode_polyline(encoded):
+    """Decode a Google encoded polyline into (latitude, longitude) pairs."""
+    if not isinstance(encoded, str):
+        raise ValueError("Google Maps returned an invalid route line.")
+    points, index, lat, lng = [], 0, 0, 0
+    while index < len(encoded):
+        deltas = []
+        for _ in range(2):
+            result = shift = 0
+            while True:
+                if index >= len(encoded):
+                    raise ValueError("Google Maps returned an invalid route line.")
+                chunk = ord(encoded[index]) - 63
+                index += 1
+                if not 0 <= chunk < 64:
+                    raise ValueError("Google Maps returned an invalid route line.")
+                result |= (chunk & 0x1F) << shift
+                shift += 5
+                if chunk < 0x20:
+                    break
+            deltas.append(~(result >> 1) if result & 1 else result >> 1)
+        lat += deltas[0]
+        lng += deltas[1]
+        points.append((round(lat / 1e5, 5), round(lng / 1e5, 5)))
+    return points
+
+
 def _routes_error(status_code, payload):
     """Summarise a Routes API error body, such as a disabled API or missing billing."""
     try:
@@ -136,7 +167,7 @@ def _routes_error(status_code, payload):
 
 
 class MapsClient:
-    """Geocoding through the googlemaps package; driving times via the Routes API."""
+    """Geocoding through the googlemaps package; driving times and shapes via the Routes API."""
 
     def __init__(self, api_key, timeout=15):
         import googlemaps
@@ -159,6 +190,35 @@ class MapsClient:
             "routingPreference": "TRAFFIC_UNAWARE",
         }
         return self._post(ROUTE_MATRIX_URL, body, ROUTE_MATRIX_FIELDS)
+
+    def compute_route_path(self, points):
+        """Road shape and length through the points in this order, for drawing a planned route."""
+        if len(points) < 2:
+            raise ValueError("A route needs at least two points.")
+        path, distance, start = [], 0, 0
+        while start < len(points) - 1:
+            end = min(start + MAX_INTERMEDIATES + 1, len(points) - 1)
+            body = {
+                "origin": _waypoint(points[start]),
+                "destination": _waypoint(points[end]),
+                "intermediates": [_waypoint(point) for point in points[start + 1 : end]],
+                "travelMode": "DRIVE",
+                "routingPreference": "TRAFFIC_UNAWARE",
+                "polylineQuality": "HIGH_QUALITY",
+            }
+            response = self._post(ROUTES_URL, body, ROUTE_FIELDS)
+            routes = response.get("routes") if isinstance(response, dict) else None
+            if not routes:
+                raise ValueError("Google Maps found no road route through the planned stops.")
+            try:
+                segment = decode_polyline(routes[0]["polyline"]["encodedPolyline"])
+                distance += _integer(routes[0].get("distanceMeters", 0), "Route distance")
+            except (KeyError, TypeError, AttributeError):
+                raise ValueError("Google Maps returned an incomplete road route.") from None
+            # Consecutive segments share their joining stop.
+            path.extend(segment[1:] if path else segment)
+            start = end
+        return {"path": path, "distance_meters": distance}
 
     def _post(self, url, body, field_mask):
         request = urllib.request.Request(
