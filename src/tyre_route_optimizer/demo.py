@@ -20,12 +20,19 @@ def load_demo(path=None):
     return fixture
 
 
-def run_demo(path=None):
+def solve_demo(path=None):
+    """The synthetic fixture and its checked, repeatable plan."""
     fixture = load_demo(path)
     data, settings = fixture["data"], fixture["settings"]
     result = build_solution(data, **settings, deterministic=True)
     result["routes"].sort(key=lambda route: tuple(route["nodes"]))
     validate_routes(data, result["routes"], settings["max_seconds"], settings["buffer_seconds"])
+    return fixture, result
+
+
+def run_demo(path=None):
+    fixture, result = solve_demo(path)
+    data, settings = fixture["data"], fixture["settings"]
     return {
         "synthetic": True,
         "search": "deterministic first-solution construction",

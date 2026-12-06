@@ -16,7 +16,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["PyQt6==6.7.1"]
 dev = ["ruff==0.14.8"]
 
 [project.scripts]
@@ -26,7 +25,7 @@ tyre-route-optimizer = "tyre_route_optimizer.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tyre_route_optimizer = ["data/*.json"]
+tyre_route_optimizer = ["data/*.json", "web/*"]
 
 [tool.ruff]
 line-length = 100
