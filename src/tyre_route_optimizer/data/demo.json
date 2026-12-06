@@ -1,0 +1,113 @@
+{
+  "synthetic": true,
+  "description": "Fictional garages, quantities, service durations and integer-second travel times. No real business or road-network data.",
+  "settings": {
+    "max_days": 2,
+    "max_seconds": 7200,
+    "solve_seconds": 5,
+    "buffer_seconds": 120
+  },
+  "data": {
+    "names": [
+      "Demo Depot",
+      "Demo Garage A",
+      "Demo Garage B",
+      "Demo Garage C",
+      "Demo Garage D",
+      "Demo Garage E",
+      "Demo Garage F"
+    ],
+    "addresses": [
+      "Synthetic depot",
+      "Synthetic pickup A",
+      "Synthetic pickup B",
+      "Synthetic pickup C",
+      "Synthetic pickup D",
+      "Synthetic pickup E",
+      "Synthetic pickup F"
+    ],
+    "service_seconds": [
+      0,
+      330,
+      420,
+      300,
+      450,
+      360,
+      240
+    ],
+    "quantities": [
+      0,
+      18,
+      27,
+      22,
+      16,
+      31,
+      24
+    ],
+    "travel_seconds": [
+      [
+        0,
+        347,
+        647,
+        947,
+        647,
+        497,
+        647
+      ],
+      [
+        347,
+        0,
+        347,
+        647,
+        647,
+        797,
+        947
+      ],
+      [
+        647,
+        347,
+        0,
+        647,
+        947,
+        1097,
+        1247
+      ],
+      [
+        947,
+        647,
+        647,
+        0,
+        647,
+        1397,
+        1547
+      ],
+      [
+        647,
+        647,
+        947,
+        647,
+        0,
+        797,
+        947
+      ],
+      [
+        497,
+        797,
+        1097,
+        1397,
+        797,
+        0,
+        497
+      ],
+      [
+        647,
+        947,
+        1247,
+        1547,
+        947,
+        497,
+        0
+      ]
+    ]
+  }
+}
