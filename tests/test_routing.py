@@ -1,12 +1,17 @@
 """Offline solver regression tests; Google Maps calls are mocked."""
 
 import copy
+import io
+import json
 import pathlib
 import unittest
+import urllib.error
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import pandas as pd
 
-from tyre_route_optimizer import domain, maps, spreadsheet
+from tyre_route_optimizer import domain, maps, presentation, spreadsheet
 from tyre_route_optimizer import solver as routing
 
 BASE = pathlib.Path(__file__).resolve().parent
@@ -118,57 +123,236 @@ class InputValidationTests(unittest.TestCase):
 
 
 class FakeMaps:
+    """Answers like the Routes API: zero indices omitted, elements in no fixed order."""
+
     def __init__(
-        self, locations, matrix, top_status="OK", element_status="OK", missing_duration=False
+        self,
+        locations,
+        matrix,
+        condition="ROUTE_EXISTS",
+        element_error=None,
+        missing_duration=False,
+        drop_last=False,
+        path_error=None,
     ):
         self.locations = locations
         self.matrix = matrix
-        self.top_status = top_status
-        self.element_status = element_status
+        self.condition = condition
+        self.element_error = element_error
         self.missing_duration = missing_duration
+        self.drop_last = drop_last
+        self.path_error = path_error
         self.requests = []
+        self.path_requests = []
 
     def index(self, location):
         if isinstance(location, str):
             location = tuple(float(value) for value in location.split(","))
         return self.locations.index(tuple(location))
 
-    def distance_matrix(self, origins, destinations, mode=None, **kwargs):
+    def compute_route_path(self, points):
+        self.path_requests.append(list(points))
+        if self.path_error:
+            raise ValueError(self.path_error)
+        path = [self.locations[self.index(point)] for point in points]
+        return {"path": path, "distance_meters": 1000 * (len(points) - 1)}
+
+    def compute_route_matrix(self, origins, destinations):
         self.requests.append((list(origins), list(destinations)))
-        rows = []
-        for origin in origins:
-            values = []
-            for destination in destinations:
-                element = {"status": self.element_status}
+        elements = []
+        for i, origin in enumerate(origins):
+            for j, destination in enumerate(destinations):
+                element = {"condition": self.condition, "status": self.element_error or {}}
+                if i:
+                    element["originIndex"] = i
+                if j:
+                    element["destinationIndex"] = j
                 if not self.missing_duration:
-                    element["duration"] = {
-                        "value": self.matrix[self.index(origin)][self.index(destination)]
-                    }
-                values.append(element)
-            rows.append({"elements": values})
-        return {"status": self.top_status, "rows": rows}
+                    seconds = self.matrix[self.index(origin)][self.index(destination)]
+                    element["duration"] = f"{seconds}s"
+                elements.append(element)
+        elements.reverse()
+        if self.drop_last:
+            elements.pop()
+        return elements
 
 
 class MatrixTests(unittest.TestCase):
     def test_seconds_preserved_and_batching_complete(self):
-        locations = [(46 + i / 10, 7 + i / 10) for i in range(4)]
-        expected = [[0 if i == j else 3629 + i + j for j in range(4)] for i in range(4)]
+        locations = [(46 + i / 10, 7 + i / 10) for i in range(5)]
+        expected = [[0 if i == j else 3629 + 7 * i + j for j in range(5)] for i in range(5)]
         fake = FakeMaps(locations, expected)
         actual = maps.fetch_time_matrix(locations, fake, max_batch_size=2)
         self.assertEqual(actual, expected)
-        self.assertTrue(all(len(destinations) <= 2 for _, destinations in fake.requests))
-        self.assertTrue(all(isinstance(v, int) for row in actual for v in row))
+        self.assertTrue(all(len(o) <= 2 and len(d) <= 2 for o, d in fake.requests))
+        self.assertEqual(sum(len(o) * len(d) for o, d in fake.requests), 25)
+        self.assertTrue(all(type(v) is int for row in actual for v in row))
 
-    def test_unroutable_and_missing_duration_have_clear_errors(self):
+    def test_unroutable_missing_and_incomplete_elements_have_clear_errors(self):
         points = [(46, 7), (46.1, 7.1)]
         variants = [
-            dict(element_status="ZERO_RESULTS", missing_duration=True),
+            dict(condition="ROUTE_NOT_FOUND", missing_duration=True),
             dict(missing_duration=True),
-            dict(top_status="REQUEST_DENIED"),
+            dict(element_error={"code": 5, "message": "Location not routable"}),
+            dict(drop_last=True),
         ]
         for variant in variants:
             with self.subTest(variant=variant), self.assertRaises(ValueError):
                 maps.fetch_time_matrix(points, FakeMaps(points, [[0, 600], [600, 0]], **variant))
+
+    def test_batch_size_is_limited_to_routes_api_maximum(self):
+        points = [(46, 7), (46.1, 7.1)]
+        with self.assertRaises(ValueError):
+            maps.fetch_time_matrix(points, FakeMaps(points, [[0, 1], [1, 0]]), max_batch_size=26)
+
+    def test_duration_strings_are_whole_seconds_rounded_up(self):
+        self.assertEqual(maps._duration_seconds("754s"), 754)
+        self.assertEqual(maps._duration_seconds("0s"), 0)
+        self.assertEqual(maps._duration_seconds("12.2s"), 13)
+        for bad in (None, "", "12", "-3s", "abc", 12):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                maps._duration_seconds(bad)
+
+
+class RoutesClientTests(unittest.TestCase):
+    # Artificial key-like string used only offline, never a real credential.
+    KEY = "AIzaOFFLINE_TEST_ONLY"
+
+    def test_request_sends_coordinates_key_header_and_field_mask(self):
+        calls = []
+
+        def fake_urlopen(request, timeout):
+            calls.append(request)
+            return io.BytesIO(b'[{"condition": "ROUTE_EXISTS", "status": {}, "duration": "9s"}]')
+
+        with patch("urllib.request.urlopen", fake_urlopen):
+            elements = maps.MapsClient(self.KEY).compute_route_matrix(
+                ["47.37,8.54"], [(47.38, 8.55)]
+            )
+        self.assertEqual(elements[0]["duration"], "9s")
+        request = calls[0]
+        self.assertEqual(request.full_url, maps.ROUTE_MATRIX_URL)
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("X-goog-api-key"), self.KEY)
+        self.assertEqual(request.get_header("X-goog-fieldmask"), maps.ROUTE_MATRIX_FIELDS)
+        self.assertNotIn(self.KEY, request.full_url)
+        body = json.loads(request.data)
+        self.assertEqual(body["travelMode"], "DRIVE")
+        self.assertEqual(
+            body["origins"][0]["waypoint"]["location"]["latLng"],
+            {"latitude": 47.37, "longitude": 8.54},
+        )
+        self.assertEqual(
+            body["destinations"][0]["waypoint"]["location"]["latLng"],
+            {"latitude": 47.38, "longitude": 8.55},
+        )
+
+    def test_http_errors_name_the_reason(self):
+        payload = json.dumps(
+            [
+                {
+                    "error": {
+                        "code": 403,
+                        "message": "Routes API has not been used in project 1 before.",
+                        "status": "PERMISSION_DENIED",
+                        "details": [{"reason": "SERVICE_DISABLED"}],
+                    }
+                }
+            ]
+        ).encode()
+        for body, expected in ((payload, "SERVICE_DISABLED"), (b"not json", "HTTP 403")):
+            error = urllib.error.HTTPError(
+                maps.ROUTE_MATRIX_URL, 403, "Forbidden", {}, io.BytesIO(body)
+            )
+            with (
+                self.subTest(expected=expected),
+                patch("urllib.request.urlopen", side_effect=error),
+                self.assertRaises(ValueError) as caught,
+            ):
+                maps.MapsClient(self.KEY).compute_route_matrix(["47,8"], ["47.1,8.1"])
+            self.assertIn(expected, str(caught.exception))
+            self.assertIn("Routes API is enabled", str(caught.exception))
+
+    def test_polyline_decoding_matches_googles_documented_example(self):
+        self.assertEqual(
+            maps.decode_polyline("_p~iF~ps|U_ulLnnqC_mqNvxq`@"),
+            [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)],
+        )
+        for bad in ("_p~iF", None, "\x7f\x7f"):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                maps.decode_polyline(bad)
+
+    def test_route_path_keeps_stop_order_and_splits_long_routes(self):
+        bodies = []
+        # Google's documented example line: three points per request.
+        line = "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+
+        def fake_urlopen(request, timeout):
+            self.assertEqual(request.full_url, maps.ROUTES_URL)
+            self.assertEqual(request.get_header("X-goog-fieldmask"), maps.ROUTE_FIELDS)
+            bodies.append(json.loads(request.data))
+            payload = {"routes": [{"distanceMeters": 1500, "polyline": {"encodedPolyline": line}}]}
+            return io.BytesIO(json.dumps(payload).encode())
+
+        def latitude(waypoint):
+            return waypoint["location"]["latLng"]["latitude"]
+
+        points = [f"47.{index:02d},8.5" for index in range(30)]
+        with patch("urllib.request.urlopen", fake_urlopen):
+            shape = maps.MapsClient(self.KEY).compute_route_path(points)
+        first, second = bodies
+        self.assertEqual(len(first["intermediates"]), maps.MAX_INTERMEDIATES)
+        self.assertEqual((latitude(first["origin"]), latitude(first["destination"])), (47.0, 47.26))
+        self.assertEqual(latitude(second["origin"]), 47.26)
+        self.assertEqual([latitude(point) for point in second["intermediates"]], [47.27, 47.28])
+        self.assertEqual(latitude(second["destination"]), 47.29)
+        self.assertEqual(first["travelMode"], "DRIVE")
+        self.assertEqual(shape["distance_meters"], 3000)
+        self.assertEqual(len(shape["path"]), 5)  # Segments share their joining point.
+
+    def test_route_path_without_routes_is_an_error(self):
+        with (
+            patch("urllib.request.urlopen", lambda request, timeout: io.BytesIO(b"{}")),
+            self.assertRaises(ValueError),
+        ):
+            maps.MapsClient(self.KEY).compute_route_path(["47,8", "47.1,8.1"])
+
+
+class PresentationTests(unittest.TestCase):
+    def test_google_maps_links_split_after_nine_waypoints(self):
+        points = [f"47.{index:02d},8.5" for index in range(13)]
+        links = presentation.google_maps_links(points)
+        self.assertEqual(len(links), 2)
+        self.assertTrue(links[0].startswith("https://www.google.com/maps/dir/?api=1&"))
+        first, second = (parse_qs(urlsplit(link).query) for link in links)
+        self.assertEqual(first["travelmode"], ["driving"])
+        self.assertEqual((first["origin"], first["destination"]), (["47.00,8.5"], ["47.10,8.5"]))
+        self.assertEqual(first["waypoints"][0].split("|"), points[1:10])
+        self.assertEqual((second["origin"], second["destination"]), (["47.10,8.5"], ["47.12,8.5"]))
+        self.assertEqual(second["waypoints"], ["47.11,8.5"])
+        self.assertNotIn("waypoints", presentation.google_maps_links(points[:2])[0])
+
+    def test_schedule_and_view_match_the_checked_route_totals(self):
+        d = data()
+        d["locations"] = ["47.0,8.0", "47.1,8.1", "47.2,8.2"]
+        result = solve(d, buffer=120)
+        shape = {"path": [(47.0, 8.0), (47.2, 8.2)], "distance_meters": 4200}
+        view = presentation.plan_view(d, result, 120, shapes={0: shape})
+        route, nodes = view["routes"][0], result["routes"][0]["nodes"]
+        self.assertEqual([stop["node"] for stop in route["stops"]], nodes[1:-1])
+        first = route["stops"][0]
+        self.assertEqual(first["arrival_seconds"], d["travel_seconds"][0][nodes[1]])
+        self.assertEqual(first["departure_seconds"], first["arrival_seconds"] + 300 + 120)
+        self.assertEqual(route["return_seconds"], route["total_seconds"])
+        self.assertEqual(
+            (route["distance_meters"], view["totals"]["distance_meters"]), (4200, 4200)
+        )
+        self.assertEqual(view["depot"]["position"], {"lat": 47.0, "lng": 8.0})
+        self.assertEqual(len(route["links"]), 1)
+        self.assertIn("Google Maps: https://www.google.com/maps/dir/?api=1", view["text"])
+        without_shapes = presentation.plan_view(d, result, 120)
+        self.assertIsNone(without_shapes["routes"][0]["path"])
+        self.assertIsNone(without_shapes["totals"]["distance_meters"])
 
 
 class SolverTests(unittest.TestCase):

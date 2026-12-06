@@ -5,8 +5,6 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,10 +12,8 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install GUI system libraries
-        run: sudo apt-get update && sudo apt-get install -y libegl1 libopengl0 libgl1
       - name: Install project
-        run: python -m pip install '.[gui,dev]'
+        run: python -m pip install '.[dev]'
       - name: Check code style
         run: |
           ruff check .
