@@ -2,6 +2,8 @@
 
 Plan tyre collection routes with vehicle capacity and daily time limits. Includes Excel input, OR-Tools routing, Google Maps driving times, and a browser interface that shows every day's route on a map.
 
+![Planning eight pickups: choose the workbook, enter the depot, plan, then follow each day's route on Google Maps and in its timed stop list](docs/planner.gif)
+
 ## Run
 
 Python 3.11:
