@@ -14,7 +14,7 @@ python -m tyre_route_optimizer --demo
 python -m tyre_route_optimizer
 ```
 
-The offline demo uses fictional garages and synthetic travel times; no API key is needed. For live planning, set `GOOGLE_MAPS_API_KEY` in your environment or `.env` and enter a depot address in the interface.
+The offline demo uses fictional garages and synthetic travel times; no API key is needed. For live planning, set `GOOGLE_MAPS_API_KEY` in your environment or `.env` and enter a depot address in the interface. The key's Google Cloud project needs billing, the Geocoding API for addresses and the Routes API for driving times.
 
 Excel headers: `Recipient_Name`, `Address_Line1`, `Postal_Code`, `ServiceTime`, `Quantity`. Service time is minutes; tyre quantities must be positive whole numbers. Addresses use Swiss postcodes.
 
