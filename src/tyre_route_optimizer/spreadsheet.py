@@ -1,5 +1,6 @@
 """Excel input schema and conversion to validated pickup records."""
 
+import io
 import re
 
 import pandas as pd
@@ -10,6 +11,24 @@ from .models import PickupData
 DEPOT_NAME = "Collection Depot"
 DEPOT_ADDRESS = "Synthetic depot (configure an address for live planning)"
 REQUIRED_COLUMNS = ("Recipient_Name", "Address_Line1", "Postal_Code", "ServiceTime", "Quantity")
+# Fictional garage names at public addresses (museums, a university, a zoo) near Zürich.
+EXAMPLE_PICKUPS = (
+    ("Example Garage A", "Heimplatz 1", "8001", 15, 20),
+    ("Example Garage B", "Museumstrasse 2", "8001", 10, 16),
+    ("Example Garage C", "Rämistrasse 101", "8092", 20, 24),
+    ("Example Garage D", "Zürichbergstrasse 221", "8044", 10, 12),
+    ("Example Garage E", "Technoramastrasse 1", "8404", 20, 30),
+    ("Example Garage F", "Grüzenstrasse 44", "8400", 15, 18),
+    ("Example Garage G", "Oberlandstrasse 78", "8610", 15, 28),
+    ("Example Garage H", "Dorfstrasse 27", "6300", 15, 22),
+)
+
+
+def example_workbook() -> bytes:
+    """A ready-to-plan .xlsx in the expected format, to download and replace with real rows."""
+    output = io.BytesIO()
+    pd.DataFrame(EXAMPLE_PICKUPS, columns=REQUIRED_COLUMNS).to_excel(output, index=False)
+    return output.getvalue()
 
 
 def validate_input_frame(info: pd.DataFrame) -> pd.DataFrame:

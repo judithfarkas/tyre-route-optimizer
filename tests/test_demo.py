@@ -1,5 +1,6 @@
 """Offline demonstration and import-boundary checks."""
 
+import io
 import json
 import os
 import subprocess
@@ -40,19 +41,24 @@ class DemoTests(unittest.TestCase):
                 all(location["name"].startswith("Demo ") for location in result["locations"])
             )
 
-    def test_domain_import_does_not_load_gui_or_maps_clients(self):
+    def test_domain_and_demo_imports_do_not_load_server_or_maps_clients(self):
         process = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import sys; import tyre_route_optimizer.domain; "
-                "assert 'PyQt6' not in sys.modules; assert 'googlemaps' not in sys.modules",
+                "import sys; import tyre_route_optimizer.domain, tyre_route_optimizer.demo; "
+                "assert 'tyre_route_optimizer.server' not in sys.modules; "
+                "assert 'googlemaps' not in sys.modules",
             ],
             check=False,
             capture_output=True,
             text=True,
         )
         self.assertEqual(process.returncode, 0, process.stderr)
+
+    def test_cli_rejects_an_invalid_port(self):
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            main(["--port", "70000"])
 
 
 if __name__ == "__main__":

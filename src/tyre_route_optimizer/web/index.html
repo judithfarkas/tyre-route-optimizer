@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tyre Route Optimizer</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="3.2" />
+            <path d="M12 3v5.8M12 15.2V21M3 12h5.8M15.2 12H21" />
+          </svg>
+        </span>
+        <div>
+          <h1>Tyre Route Optimizer</h1>
+          <p>Pickup routes within vehicle capacity and daily time limits</p>
+        </div>
+      </div>
+      <div class="connection" id="connection" data-state="checking">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connection-text">Checking setup…</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <form id="plan-form" class="sidebar-form" novalidate>
+          <section class="card">
+            <header class="card-head"><span class="step">1</span><h2>Pickups</h2></header>
+            <label class="dropzone" id="dropzone">
+              <input type="file" id="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+              <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 15V4" /><path d="m7 9 5-5 5 5" /><path d="M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3" />
+              </svg>
+              <strong>Drop your Excel file here</strong>
+              <span>or click to choose a .xlsx file</span>
+            </label>
+            <div class="file-chip" id="file-chip" hidden>
+              <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M8.5 13h7M8.5 17h7M12 11v8" />
+              </svg>
+              <div class="file-text"><strong id="file-name"></strong><span id="file-size"></span></div>
+              <button type="button" class="icon-button" id="file-clear" aria-label="Remove file">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+              </button>
+            </div>
+            <p class="hint">
+              Columns: <code>Recipient_Name</code>, <code>Address_Line1</code>, <code>Postal_Code</code>,
+              <code>ServiceTime</code> (minutes), <code>Quantity</code>.
+              <a href="/api/example.xlsx" download>Download an example</a>
+            </p>
+          </section>
+
+          <section class="card">
+            <header class="card-head"><span class="step">2</span><h2>Depot</h2></header>
+            <label class="field">
+              <span>Name</span>
+              <input id="depot_name" autocomplete="organization" />
+            </label>
+            <label class="field">
+              <span>Address</span>
+              <input id="depot_address" placeholder="Street and number, postcode town" autocomplete="street-address" />
+            </label>
+          </section>
+
+          <section class="card">
+            <header class="card-head"><span class="step">3</span><h2>Rules</h2></header>
+            <div class="field-grid">
+              <label class="field"><span>Max days</span><input type="number" id="max_days" inputmode="numeric" /></label>
+              <label class="field"><span>Minutes per day</span><input type="number" id="max_minutes" inputmode="numeric" /></label>
+              <label class="field"><span>Buffer per stop (min)</span><input type="number" id="buffer_minutes" inputmode="numeric" /></label>
+              <label class="field"><span>Search time (s)</span><input type="number" id="search_seconds" inputmode="numeric" /></label>
+              <label class="field"><span>Day starts at</span><input type="time" id="start_time" value="08:00" /></label>
+            </div>
+            <p class="hint">Each vehicle carries at most <strong id="capacity">95</strong> tyres per day.</p>
+          </section>
+
+          <div class="actions">
+            <button type="submit" class="button primary" id="plan-button">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="6" cy="19" r="2" /><circle cx="18" cy="5" r="2" /><path d="M8 19h8.5a3.5 3.5 0 0 0 0-7h-9a3.5 3.5 0 0 1 0-7H16" />
+              </svg>
+              <span>Plan routes</span>
+            </button>
+            <button type="button" class="button ghost" id="demo-button">Try the offline demo</button>
+          </div>
+          <div class="callout" id="setup-callout" hidden></div>
+          <div class="status card" id="status" role="status" aria-live="polite" hidden></div>
+        </form>
+      </aside>
+
+      <section class="results" id="results">
+        <div class="empty" id="empty">
+          <svg class="empty-art" viewBox="0 0 320 200" aria-hidden="true">
+            <rect x="1" y="1" width="318" height="198" rx="22" class="art-bg" />
+            <path d="M-10 132c60-22 96 34 160 12s102-48 180-20" class="art-road" />
+            <path d="M96-10c14 70-26 130 22 220" class="art-road" />
+            <path d="M222-10c-16 60 30 120-6 220" class="art-road thin" />
+            <path d="M70 150 112 92l62 26 38-62 56 24" class="art-route a" />
+            <path d="M70 150l52 18 70-10 64-24" class="art-route b" />
+            <rect x="58" y="138" width="24" height="24" rx="7" class="art-depot" />
+            <circle cx="112" cy="92" r="8" class="art-pin a" />
+            <circle cx="174" cy="118" r="8" class="art-pin a" />
+            <circle cx="212" cy="56" r="8" class="art-pin a" />
+            <circle cx="268" cy="80" r="8" class="art-pin a" />
+            <circle cx="122" cy="168" r="8" class="art-pin b" />
+            <circle cx="192" cy="158" r="8" class="art-pin b" />
+            <circle cx="256" cy="134" r="8" class="art-pin b" />
+          </svg>
+          <h2>Your routes will appear here</h2>
+          <p>
+            Upload the pickups, enter the depot and press <strong>Plan routes</strong>. Every day gets its own colour
+            on the map, a timed stop list and a Google Maps link for the driver.
+          </p>
+        </div>
+
+        <div class="plan" id="plan" hidden>
+          <div class="results-head">
+            <div>
+              <h2>Route plan</h2>
+              <p id="plan-caption"></p>
+            </div>
+            <div class="results-actions">
+              <button type="button" class="button ghost small" id="copy-button">Copy as text</button>
+              <button type="button" class="button ghost small" id="print-button">Print</button>
+            </div>
+          </div>
+          <div class="stats" id="stats"></div>
+          <div class="notices" id="notices"></div>
+          <section class="card map-card" id="map-card">
+            <div class="map-toolbar">
+              <div class="legend" id="legend" role="toolbar" aria-label="Show routes on the map"></div>
+            </div>
+            <div class="map" id="map"></div>
+            <p class="map-note" id="map-note"></p>
+          </section>
+          <div class="route-grid" id="routes"></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
